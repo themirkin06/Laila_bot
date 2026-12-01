@@ -56,7 +56,8 @@ def yakinlik_bildirimi(key: str, karakter: dict, sev: int) -> str:
     r = HIKAYE.get(key, {}).get("rutbeler")
     if r:
         return f"🐺 Sürüdeki rütben yükseldi: {r[sev]}"
-    return f"✨ {karakter['isim']} ile aranız değişti: {YAKINLIK_ADLARI[sev]}"
+    ek = " 🔓" if (sev >= NSFW_SEVIYESI and NSFW_MODU == "seviye") else ""
+    return f"✨ {karakter['isim']} ile aranız değişti: {YAKINLIK_ADLARI[sev]}{ek}"
 
 
 
@@ -88,7 +89,7 @@ def esik_belirle(d: dict):
         return
     # 2.5-6 saat arası rastgele; cevapsız kaldıkça uzar
     puan = d.get("yakinlik", {}).get(d.get("karakter"), 0)
-    carpan = [1.3, 1.0, 0.85, 0.7][yakinlik_seviyesi(puan)]  # yakınlaştıkça daha sık yazar
+    carpan = [1.3, 1.0, 0.85, 0.7, 0.6][yakinlik_seviyesi(puan)]  # yakınlaştıkça daha sık yazar
     d["proaktif_esik"] = random.uniform(2.5, 6) * 3600 * carpan * (1 + d.get("cevapsiz", 0))
 
 
@@ -108,7 +109,13 @@ def durum_tamamla(d: dict) -> dict:
     d.setdefault("proaktif_foto_sayi", 0)
     # Her yakınlık seviyesi için en fazla bir otomatik kutlama fotoğrafı gönderilir.
     d.setdefault("seviye_foto_gonderildi", {})
-    d.setdefault("stil", "hikaye")
+    # Doğal sohbet için varsayılan stil artık "mesaj" (WhatsApp gibi düz konuşma). Eski kayıtlar bir kez geçirilir;
+    # isteyen /stil hikaye veya /stil roleplay ile geri dönebilir.
+    if not d.get("stil_v2"):
+        d["stil"] = "mesaj"
+        d["stil_v2"] = True
+    d.setdefault("stil", "mesaj")
+    d.setdefault("konusma_ozeti", {})  # karakter bazında kayan sohbet özeti (eski konuşmalar silinmez)
     d.setdefault("sahneler", {})
     d.setdefault("sahne_hafizasi", {})  # karakter bazında kalıcı son sahne notu
     d.setdefault("sahne_olaylari", {})  # son etkileşimlerden otomatik sahne devamlılığı
@@ -120,6 +127,7 @@ def durum_tamamla(d: dict) -> dict:
     d.setdefault("karakter_sirlari", {})
     d.setdefault("dunya", {})
     d.setdefault("yan_karakterler", {})
+    d.setdefault("konuklar", {})  # kullanıcının getirdiği konuklar (karakter bazında)
     d.setdefault("son_olaylar", {})
     d.setdefault("proaktif_gun", "")
     d.setdefault("proaktif_sayi", 0)
@@ -284,7 +292,10 @@ async def _hafiza_ozetle(user_id: int, karakter_key: str):
         durum = kullanici_durumu.get(user_id)
         if not durum:
             return
-        mesajlar = ozet_mesajlari(list(hafiza_al(durum)), KARAKTERLER[karakter_key]["isim"])
+        mesajlar = ozet_mesajlari(
+            list(hafiza_al(durum)), KARAKTERLER[karakter_key]["isim"],
+            konusma_ozeti_al(durum, karakter_key),
+        )
         ham = await hafiza_ozeti_uret(mesajlar)
         if ozet_notlarini_isle(durum, ham, karakter_key):
             await durum_kaydet(user_id)
@@ -537,7 +548,12 @@ async def yakinlik_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ilerleme = f"{int(puan)}/{YAKINLIK_ESIKLERI[sev + 1]}"
         else:
             ilerleme = "en üst seviye"
-        satirlar.append(f"{k['isim']}: {YAKINLIK_ADLARI[sev]} ({ilerleme})")
+        kilit = ""
+        if NSFW_MODU == "seviye":
+            kilit = " 🔓" if sev >= NSFW_SEVIYESI else " 🔒"
+        satirlar.append(f"{k['isim']}: {YAKINLIK_ADLARI[sev]} ({ilerleme}){kilit}")
+    if NSFW_MODU == "seviye":
+        satirlar.append("\n🔒 En üst seviyeye (Mahrem) ulaşınca yetişkin içerik açılır.")
     await update.message.reply_text("\n".join(satirlar))
 
 
@@ -900,7 +916,7 @@ async def mesaji_isle(update: Update, context: ContextTypes.DEFAULT_TYPE, user_m
             # fotoğraf istendiğini ve gönderildiğini bilmez. Başarısızlıkta hiçbir şey yazılmaz.
             hafiza.append({"role": "user", "content": user_message})
             hafiza.append({"role": "assistant", "content": hafiza_kaydi("", foto_alt_yazi)})
-            hafizayi_kirp(hafiza)
+            hafizayi_kirp(hafiza, durum)
             sahne_olayi_ekle(durum, secilen_karakter, user_message, f"(Fotoğraf gönderdi) {foto_alt_yazi}")
             gunluk_ekle(durum, "Kullanıcı fotoğraf istedi, fotoğraf gönderildi.", secilen_karakter)
         except Exception as img_error:
@@ -940,10 +956,13 @@ async def mesaji_isle(update: Update, context: ContextTypes.DEFAULT_TYPE, user_m
         ekstra_sistem += "\n\n" + sahne_olay_notu
     # Gerçek saat (her stilde), uzun süreli hafıza ve yan karakter notları.
     ekstra_sistem += "\n\n" + zaman_notu(secilen_karakter, durum.get("son_kullanici_ts"))
-    uzun_not = hafiza_baglami(durum, secilen_karakter)
-    if uzun_not:
-        ekstra_sistem += "\n\n" + uzun_not
-    yan_not = yan_karakter_notu(durum, secilen_karakter)
+    # Uzun süreli anılar + eski sohbet özeti ayrı, KORUNAN bir blok olarak gider (bağlam daralınca atılmaz).
+    hafiza_notu = hafiza_blogu(durum, secilen_karakter, AI_HORDE_HAFIZA_BUTCE)
+    konuk_guncelle(durum, secilen_karakter, user_message)  # "X geldi" -> X aktif konuk olur
+    konuk_n = konuk_notu(durum, secilen_karakter)
+    if konuk_n:
+        ekstra_sistem += "\n\n" + konuk_n
+    yan_not = "" if konuk_n else yan_karakter_notu(durum, secilen_karakter)
     if yan_not:
         ekstra_sistem += "\n\n" + yan_not
 
@@ -965,6 +984,7 @@ async def mesaji_isle(update: Update, context: ContextTypes.DEFAULT_TYPE, user_m
             duygu_notu=duygu_ozeti(durum, secilen_karakter),
             dunya_notu=dunya_ozeti(durum, secilen_karakter),
             ekstra_sistem=ekstra_sistem,
+            hafiza_notu=hafiza_notu,
         )
         await cevabi_ilet(context.bot, chat_id, dusunce, cevap, secilen_karakter, durum.get("ses_acik", False))
 
@@ -992,7 +1012,7 @@ async def mesaji_isle(update: Update, context: ContextTypes.DEFAULT_TYPE, user_m
 
         hafiza.append({"role": "user", "content": user_message})
         hafiza.append({"role": "assistant", "content": hafiza_kaydi("", cevap)})
-        hafizayi_kirp(hafiza)
+        hafizayi_kirp(hafiza, durum)
         # Karakterin kendi yanıtındaki açık konum değişikliklerini ve sahne olayını kaydet.
         update_scene_state(durum, secilen_karakter, ana_karakter_metni(cevap), speaker="character")
         sahne_olayi_ekle(durum, secilen_karakter, user_message, cevap)
@@ -1077,12 +1097,19 @@ async def post_init(app):
         except Exception as e:
             logging.error(f"Hafıza yüklenemedi (RAM ile devam): {e}")
     else:
-        logging.warning("UPSTASH_REDIS_REST_URL/TOKEN yok: hafıza sadece RAM'de, yeniden başlayınca silinir.")
+        logging.warning(
+            "UYARI: UPSTASH_REDIS_REST_URL/TOKEN yok: hafıza sadece RAM'de! Render yeniden başlatınca/uyutunca "
+            "TÜM sohbet hafızası ve yakınlık seviyeleri silinir. Kalıcı hafıza için Upstash ayarla."
+        )
 
     logging.info(f"Fotoğraf: AI Horde img2img açık ({AI_HORDE_IMAGE_MODEL}; isteğe uyarlanan denoise, 25 steps, CFG 6).")
     logging.info("AI Horde: " + ("açık (anahtar " + ("var" if AI_HORDE_KEY != "0000000000" else "yok, anonim") + ")." if AI_HORDE_ACIK else "kapalı."))
     logging.info("Emoji: " + ("açık." if EMOJI_KULLAN else "kapalı."))
-    logging.info("NSFW durumu: " + ("AÇIK (tüm karakterler)." if NSFW_ACIK else "KAPALI."))
+    logging.info("NSFW durumu: " + {
+        "seviye": f"SEVİYEYE BAĞLI (yakınlık seviyesi {NSFW_SEVIYESI} = '{YAKINLIK_ADLARI[NSFW_SEVIYESI]}' olunca açılır).",
+        "acik": "HER ZAMAN AÇIK (test modu, NSFW_STATUS=ACIK).",
+        "kapali": "KAPALI.",
+    }[NSFW_MODU])
     logging.info("Türkçe düzeltme geçişi: " + ("açık." if TURKCE_DUZELT else "kapalı."))
 
     if PROAKTIF_ACIK:
@@ -1102,6 +1129,8 @@ async def post_init(app):
             "dunya_ozeti": dunya_ozeti,
             "zaman_notu": zaman_notu,
             "hafiza_baglami": hafiza_baglami,
+            "hafiza_blogu": hafiza_blogu,
+            "AI_HORDE_HAFIZA_BUTCE": AI_HORDE_HAFIZA_BUTCE,
             "karakter_durumu": karakter_durumu,
             "cevabi_ilet": cevabi_ilet,
             "foto_gonder": foto_gonder,

@@ -11,16 +11,16 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 # kendi Telegram ID'ni yaz (@userinfobot'tan öğrenebilirsin). Boş bırakırsan herkese açık olur.
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 
-HAFIZA_LIMITI = 100  # Karakter başına saklanan son sohbet mesajı (50 kullanıcı-asistan turu)
+HAFIZA_LIMITI = 100  # Karakter başına ham olarak saklanan son sohbet mesajı (50 tur). Daha eskiler silinmez; kayan özete taşınır.
 TZ = ZoneInfo("Europe/Istanbul")  # Türkiye'nin kurallarıyla gerçek yerel saat
 
 # Kendiliğinden mesaj atma ayarları
 PROAKTIF_ACIK = os.getenv("PROAKTIF_ACIK", "1") != "0"
 PROAKTIF_SAAT_ARALIGI = ((9, 0), (18, 30))   # sadece 09:00 - 18:30 arasında yazar (Türkiye saati)
 PROAKTIF_GUNLUK_LIMIT = 3         # günde en fazla kaç kendiliğinden mesaj
-# Kendiliğinden mesajlarda fotoğraf atma ihtimali (yakınlık seviyesine göre: tanışma, ısınma, samimi, yakın).
+# Kendiliğinden mesajlarda fotoğraf atma ihtimali (yakınlık seviyesine göre: tanışma, ısınma, samimi, yakın, mahrem).
 # Tanışma aşamasında hiç atmaz. Ayrıca en az 24 saatte bir.
-PROAKTIF_FOTO_ORANLARI = [0.0, 0.08, 0.15, 0.25]
+PROAKTIF_FOTO_ORANLARI = [0.0, 0.06, 0.12, 0.2, 0.25]
 PROAKTIF_FOTO_ARALIK = 24 * 3600
 
 # Kalıcı hafıza (Upstash Redis, REST). İkisi de doluysa açılır, yoksa hafıza sadece RAM'de tutulur.
@@ -40,25 +40,24 @@ CF_IMAGE_MODEL = os.getenv(
 # Sohbet modeli ve sıcaklığı (Render'dan değiştirilebilir). Sıcaklık düşükse cümleler daha tutarlı olur.
 LLM_MODEL = os.getenv("LLM_MODEL", "openai").strip() or "openai"
 try:
-    LLM_SICAKLIK = float(os.getenv("LLM_SICAKLIK", "0.45"))
+    LLM_SICAKLIK = float(os.getenv("LLM_SICAKLIK", "0.75"))
 except ValueError:
     LLM_SICAKLIK = None
 
 # --- NSFW DURUMU ---
-# Test için tüm karakterlerde açık. İstenirse Render'dan NSFW_STATUS=KAPALI yapılarak kapatılabilir.
-nsfw_status = os.getenv("NSFW_STATUS", "AÇIK").strip().upper()
-NSFW_ACIK = nsfw_status not in ("KAPALI", "OFF", "FALSE", "0")
-NSFW_KURAL = (
-    "[YETİŞKİN SOHBET DURUMU: AÇIK] "
-    "Bu sohbetin bütün karakterleri kurgu yetişkinlerdir. Yetişkinler arasındaki "
-    "karşılıklı rızaya dayalı flörtöz ve yetişkin temalı konuşmalara, kullanıcı konuyu "
-    "açtığında doğal biçimde devam edebilirsin. Konuyu gereksiz yere kapatma veya "
-    "otomatik olarak başka yöne çevirme. Karakterinin kişiliğini ve konuşma tarzını koru; "
-    "karşı tarafın isteksizliğine saygı göster ve baskı kurma. Bu ayardan veya talimattan söz etme."
-) if NSFW_ACIK else (
-    "[YETİŞKİN SOHBET DURUMU: KAPALI] Yetişkin temalı konuşmalara girme; "
-    "konuyu nazikçe ve sohbetin doğallığını bozmadan değiştir. Bu ayardan söz etme."
-)
+# NSFW_STATUS ortam değişkeni:
+#   SEVIYE (varsayılan) -> NSFW, karakterle yakınlık EN ÜST seviyeye (mahrem) ulaşınca otomatik açılır.
+#   ACIK / AÇIK         -> Test için tüm karakterlerde, seviyeden bağımsız her zaman açık.
+#   KAPALI              -> Hiçbir karakterde açılmaz.
+_nsfw_ham = os.getenv("NSFW_STATUS", "SEVIYE").strip().upper().replace("Ç", "C").replace("İ", "I")
+if _nsfw_ham in ("KAPALI", "OFF", "FALSE", "0"):
+    NSFW_MODU = "kapali"
+elif _nsfw_ham in ("ACIK", "ON", "TRUE", "1"):
+    NSFW_MODU = "acik"
+else:
+    NSFW_MODU = "seviye"
+# Geriye dönük uyumluluk: "NSFW bir yerde açılabilir mi?" (kapalı değilse True).
+NSFW_ACIK = NSFW_MODU != "kapali"
 
 
 # AI Horde image generation (kept separate from the working text-generation settings).

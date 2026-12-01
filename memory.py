@@ -31,7 +31,8 @@ kullanici_durumu: dict[int, dict] = {}
 # Her karakter için tutulabilecek uzun süreli anı sayısı.
 UZUN_HAFIZA_LIMITI = 100
 GUNLUK_LIMITI = 100
-PROFIL_BILGI_LIMITI = 20
+PROFIL_BILGI_LIMITI = 30
+OZET_MAX_KARAKTER = 900   # kayan sohbet özetinin azami uzunluğu
 REDIS_TIMEOUT = 15
 
 
@@ -132,15 +133,66 @@ def hafiza_kaydi(dusunce: str, cevap: str) -> str:
     return str(cevap or "")
 
 
-def hafizayi_kirp(hafiza: list):
-    """Kısa sohbet geçmişini yapılandırılmış sınırda tutar."""
+def hafizayi_kirp(hafiza: list, durum: dict | None = None):
+    """Kısa sohbet geçmişini sınırda tutar; taşan eski mesajlar SİLİNMEZ, kayan özete işlenir.
+
+    durum verilirse, kırpılan mesajlardan kısa bir özet satırı üretilip karakterin kayan
+    sohbet özetine eklenir (LLM çağrısı gerekmez). Böylece model çağrısı başarısız olsa bile
+    eski konuşmaların izi kalır.
+    """
     try:
         limit = max(2, int(HAFIZA_LIMITI))
     except (TypeError, ValueError):
         limit = 40
 
     if len(hafiza) > limit:
+        tasan = hafiza[:-limit]
         del hafiza[:-limit]
+        if durum is not None:
+            try:
+                _tasani_ozete_isle(durum, tasan)
+            except Exception:
+                logging.exception("Taşan mesajlar özete işlenemedi.")
+
+
+def konusma_ozeti_al(durum: dict, karakter: str | None = None) -> str:
+    """Karakterle olan eski konuşmaların kayan özetini döndürür."""
+    karakter = _karakter_anahtari(durum, karakter)
+    alan = durum.setdefault("konusma_ozeti", {})
+    if not isinstance(alan, dict):
+        alan = durum["konusma_ozeti"] = {}
+    return str(alan.get(karakter, "") or "")
+
+
+def konusma_ozeti_yaz(durum: dict, metin: str, karakter: str | None = None) -> None:
+    """Kayan özeti yazar; azami uzunluğu aşarsa en eski kısmı atar."""
+    karakter = _karakter_anahtari(durum, karakter)
+    alan = durum.setdefault("konusma_ozeti", {})
+    if not isinstance(alan, dict):
+        alan = durum["konusma_ozeti"] = {}
+    metin = " ".join(str(metin or "").split())
+    if len(metin) > OZET_MAX_KARAKTER:
+        kesik = metin[-OZET_MAX_KARAKTER:]
+        ilk_bosluk = kesik.find(" ")
+        metin = "…" + (kesik[ilk_bosluk:].strip() if 0 <= ilk_bosluk < 60 else kesik)
+    alan[karakter] = metin
+
+
+def _tasani_ozete_isle(durum: dict, tasan: list) -> None:
+    """Hafızadan çıkan mesajlardan kullanıcının söylediği anlamlı cümleleri kısa notlarla özete ekler."""
+    notlar = []
+    for m in tasan:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        metin = " ".join(str(m.get("content", "")).split())
+        if len(metin) < 25 or metin.startswith("("):
+            continue
+        notlar.append(metin[:110].rstrip(" ,.;") + ("…" if len(metin) > 110 else ""))
+    if not notlar:
+        return
+    onceki = konusma_ozeti_al(durum)
+    eklenecek = "Eskiden kullanıcı şunları söylemişti: " + " / ".join(notlar[-4:]) + ". "
+    konusma_ozeti_yaz(durum, (onceki + " " + eklenecek).strip())
 
 
 def kullanici_profili_al(durum: dict) -> dict:
@@ -192,6 +244,32 @@ def kullanici_bilgisi_ogren(durum: dict, mesaj: str):
             yas = int(sayi)
             if 18 <= yas <= 100:
                 profil["yas"] = yas
+
+    # Meslek, yaşadığı yer, evcil hayvan gibi açıkça söylenen, düşük hassasiyetli bilgiler.
+    ek_kaliplar = (
+        (r"(?i:\b(?:bir\s+)?([\wçğıöşü]+(?:\s+[\wçğıöşü]+)?)\s+olarak\s+çalışıyorum\b)", "Mesleği/işi: {}"),
+        (r"\b([A-ZÇĞİÖŞÜ][a-zçğıöşü]+)['’]?(?i:da|de|ta|te)\s+(?i:yaşıyorum|oturuyorum|kalıyorum)\b", "Yaşadığı yer: {}"),
+        (r"(?i:\b(?:kedimin|köpeğimin|kedimizin)\s+adı)\s+([A-ZÇĞİÖŞÜ][\wçğıöşü]+)", "Evcil hayvanının adı: {}"),
+        (r"(?i:\bdoğum günüm)\s+([^.!?\n]{3,30})", "Doğum günü: {}"),
+        (r"(?i:\b(?:mesleğim|işim))\s+([^.!?\n]{3,40})", "Mesleği/işi: {}"),
+    )
+    gereksiz_basi = {"ve", "ben", "bir", "şu", "an", "şimdi", "de", "da", "hem", "ama"}
+    if not any(t in metin.casefold() for t in ("şifre", "sifre", "parola", "tc kimlik", "adresim")):
+        for kalip, sablon in ek_kaliplar:
+            m = re.search(kalip, metin)
+            if not m:
+                continue
+            kelimeler = m.group(1).split()
+            while kelimeler and kelimeler[0].casefold() in gereksiz_basi:
+                kelimeler.pop(0)
+            deger = " ".join(kelimeler).strip(" ,;:-")
+            if not deger:
+                continue
+            bilgi = sablon.format(deger)
+            bilgiler = profil["bilgiler"]
+            if not any(str(k).casefold() == bilgi.casefold() for k in bilgiler):
+                bilgiler.append(bilgi)
+                del bilgiler[:-PROFIL_BILGI_LIMITI]
 
     hassas = (
         "şifre", "sifre", "parola", "tc kimlik", "kimlik numarası",
@@ -450,7 +528,7 @@ def karakter_hafizasini_temizle(durum: dict, karakter: str | None = None) -> Non
         "hafizalar", "uzun_hafiza", "gunluk", "sahneler", "sahne_hafizasi",
         "sahne_olaylari", "son_olaylar", "tanismalar", "yakinlik", "iliski",
         "duygular", "karakter_sirlari", "dunya", "yan_karakterler",
-        "seviye_foto_gonderildi", "yan_aktif", "ozet_sayaci",
+        "seviye_foto_gonderildi", "yan_aktif", "ozet_sayaci", "konusma_ozeti",
     )
     for alan_adi in karakter_alanlari:
         alan = durum.setdefault(alan_adi, {})
@@ -474,7 +552,7 @@ def tum_hafizayi_temizle(durum: dict) -> None:
         "hafizalar", "uzun_hafiza", "gunluk", "tanismalar", "yakinlik",
         "iliski", "duygular", "karakter_sirlari", "dunya", "yan_karakterler",
         "son_olaylar", "sahneler", "sahne_hafizasi", "sahne_olaylari",
-        "seviye_foto_gonderildi", "yan_aktif", "ozet_sayaci",
+        "seviye_foto_gonderildi", "yan_aktif", "ozet_sayaci", "konusma_ozeti",
     )
     for alan_adi in sifir_liste_alanlari:
         durum[alan_adi] = {}
@@ -515,12 +593,12 @@ def hafiza_istatistigi(durum: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Otomatik uzun süreli hafıza: eski mesajlar kırpılmadan önce kısa notlara özetlenir.
 # ---------------------------------------------------------------------------
-OZET_TUR_ARALIGI = 8      # her 8 kullanıcı mesajında bir özet çıkar
-OZET_PENCERE = 16         # özetlenecek son mesaj sayısı (user+assistant)
+OZET_TUR_ARALIGI = 5      # her 5 kullanıcı mesajında bir özet çıkar
+OZET_PENCERE = 20         # özetlenecek son mesaj sayısı (user+assistant)
 
 
 def ozet_gerekli_mi(durum: dict, karakter: str | None = None) -> bool:
-    """Karakter için sayaç 8 kullanıcı turuna ulaştıysa True döner (sayacı artırır)."""
+    """Karakter için sayaç OZET_TUR_ARALIGI kullanıcı turuna ulaştıysa True döner (sayacı artırır)."""
     karakter = _karakter_anahtari(durum, karakter)
     sayaclar = durum.setdefault("ozet_sayaci", {})
     if not isinstance(sayaclar, dict):
@@ -532,8 +610,8 @@ def ozet_gerekli_mi(durum: dict, karakter: str | None = None) -> bool:
     return False
 
 
-def ozet_mesajlari(hafiza: list, karakter_adi: str) -> list:
-    """Özet için LLM'e gidecek mesaj listesini hazırlar."""
+def ozet_mesajlari(hafiza: list, karakter_adi: str, onceki_ozet: str = "") -> list:
+    """Özet için LLM'e gidecek mesaj listesini hazırlar (kalıcı bilgiler + kayan özet)."""
     satirlar = []
     for m in hafiza[-OZET_PENCERE:]:
         if not isinstance(m, dict):
@@ -541,34 +619,106 @@ def ozet_mesajlari(hafiza: list, karakter_adi: str) -> list:
         kim = "Kullanıcı" if m.get("role") == "user" else karakter_adi
         satirlar.append(f"{kim}: {str(m.get('content', ''))[:400]}")
     konusma = "\n".join(satirlar)
+    kullanici = (f"ÖNCEKİ ÖZET: {onceki_ozet}\n\n" if onceki_ozet else "") + "SOHBET:\n" + konusma
     return [
         {"role": "system", "content": (
-            "Sen bir not alma yardımcısısın. Aşağıdaki sohbetten, ileride hatırlanması gereken KALICI bilgileri çıkar: "
-            "kullanıcının söylediği kişiler, planlar, tercihler, yaşanan önemli olaylar, verilen sözler, karakterle aranızdaki ilişki gelişmeleri. "
-            "En fazla 4 madde yaz; her madde tek kısa Türkçe cümle olsun, '- ' ile başlasın. "
-            "Sohbette olmayan bir şeyi uydurma. Önemli bir şey yoksa sadece 'YOK' yaz. Başka açıklama ekleme."
+            "Sen bir not alma yardımcısısın. Aşağıdaki sohbetten iki şey çıkar.\n"
+            "1) KALICI: ileride hatırlanması gereken kalıcı bilgiler (kullanıcının söylediği kişiler, planlar, tercihler, "
+            "yaşanan önemli olaylar, verilen sözler, karakterle ilişkideki gelişmeler). En fazla 4 madde; her madde '- ' ile "
+            "başlayan tek kısa Türkçe cümle olsun.\n"
+            "2) OZET: sohbetin şimdiye kadarki akışını (varsa ÖNCEKİ ÖZET ile birleştirerek) en fazla 3 kısa cümlelik tek paragraf yap.\n"
+            "Biçim:\nKALICI:\n- ...\nOZET: ...\n"
+            "Sohbette olmayan bir şeyi uydurma. Kalıcı bilgi yoksa 'KALICI: YOK' yaz. Başka açıklama ekleme."
         )},
-        {"role": "user", "content": konusma},
+        {"role": "user", "content": kullanici},
     ]
 
 
 def ozet_notlarini_isle(durum: dict, ham: str, karakter: str | None = None) -> int:
-    """Özet çıktısındaki maddeleri uzun hafızaya ekler; eklenen sayısını döndürür."""
-    sayi = 0
+    """Özet çıktısını işler: kalıcı maddeleri uzun hafızaya, OZET kısmını kayan özete yazar.
+
+    Eklenen/güncellenen kayıt sayısını döndürür (0 ise kaydetmeye gerek yok).
+    """
     ham = str(ham or "").strip()
-    if not ham or ham.upper().startswith("YOK"):
+    if not ham:
         return 0
-    for satir in ham.splitlines():
-        satir = satir.strip().lstrip("-•*0123456789. ").strip()
-        if 6 <= len(satir) <= 300 and not satir.upper().startswith("YOK"):
-            if uzun_hafiza_ekle(durum, satir, karakter, tur="özet", kaynak="otomatik"):
-                sayi += 1
-            if sayi >= 4:
-                break
+
+    ozet_eslesme = re.search(r"(?:^|\n)\s*(?:OZET|ÖZET)\s*:\s*(.+)$", ham, flags=re.S | re.I)
+    ozet_metni = ""
+    kalici_ham = ham
+    if ozet_eslesme:
+        ozet_metni = " ".join(ozet_eslesme.group(1).split())
+        kalici_ham = ham[:ozet_eslesme.start()]
+    kalici_ham = re.sub(r"^\s*KALICI\s*:\s*", "", kalici_ham.strip(), flags=re.I)
+
+    sayi = 0
+    if kalici_ham and not kalici_ham.upper().startswith("YOK"):
+        for satir in kalici_ham.splitlines():
+            satir = satir.strip().lstrip("-•*0123456789. ").strip()
+            if 6 <= len(satir) <= 300 and not satir.upper().startswith("YOK"):
+                if uzun_hafiza_ekle(durum, satir, karakter, tur="özet", kaynak="otomatik"):
+                    sayi += 1
+                if sayi >= 4:
+                    break
+
+    if 15 <= len(ozet_metni) <= 1200 and not ozet_metni.upper().startswith("YOK"):
+        konusma_ozeti_yaz(durum, ozet_metni, karakter)
+        sayi += 1
     return sayi
 
 
 def hafiza_baglami(durum: dict, karakter: str | None = None) -> str:
-    """Uzun süreli anılar + günlük kayıtlarını tek bir prompt bloğunda verir."""
+    """Geriye dönük uyumluluk: uzun süreli anılar + günlük kayıtlarını tek blokta verir."""
     parcalar = [uzun_hafiza_prompt(durum, karakter, limit=8), gunluk_prompt(durum, karakter, limit=3)]
     return "\n\n".join(p for p in parcalar if p)
+
+
+def hafiza_blogu(durum: dict, karakter: str | None = None, max_karakter: int = 1400) -> str:
+    """KORUNAN hafıza bloğu: eski sohbetin kayan özeti + kalıcı anılar + son günlük.
+
+    ai.llm_cevap bu bloğu prompt kısaltmasından sonra ekler; bağlam daralsa bile atılmaz.
+    Bütçeye sığmak için önce en eski anılardan vazgeçilir.
+    """
+    ozet = konusma_ozeti_al(durum, karakter)
+    kayitlar = [
+        k for k in uzun_hafiza_al(durum, karakter)
+        if isinstance(k, dict) and k.get("icerik")
+    ]
+    gunluk = [k for k in gunluk_al(durum, karakter) if isinstance(k, dict) and k.get("icerik")]
+    if not (ozet or kayitlar or gunluk):
+        return ""
+
+    baslik = "[HAFIZA — bunlar gerçekten yaşandı; doğal kullan, liste gibi sayma, olmayan ayrıntıyı uydurma]"
+    parcalar = [baslik]
+    kalan = max_karakter - len(baslik) - 4
+
+    if ozet:
+        ozet_satiri = "Eski sohbetin özeti: " + ozet
+        ozet_satiri = ozet_satiri[: max(0, min(len(ozet_satiri), int(max_karakter * 0.45)))]
+        parcalar.append(ozet_satiri)
+        kalan -= len(ozet_satiri) + 1
+
+    secilen = []
+    gorulen = set()
+    for k in reversed(kayitlar):  # en yeni anılar önce
+        metin = " ".join(str(k["icerik"]).split())
+        norm = metin.casefold()
+        if norm in gorulen:
+            continue
+        gorulen.add(norm)
+        satir = "- " + metin[:220]
+        if kalan - len(satir) - 1 < 120 and secilen:  # günlüğe de yer bırak
+            break
+        if kalan - len(satir) - 1 < 0:
+            break
+        secilen.append(satir)
+        kalan -= len(satir) + 1
+    if secilen:
+        parcalar.append("Kalıcı anılar:\n" + "\n".join(reversed(secilen)))
+
+    if gunluk and kalan > 90:
+        son = " ".join(str(gunluk[-1]["icerik"]).split())[: max(0, kalan - 25)]
+        if son:
+            parcalar.append("Son günlük notu: " + son)
+
+    return "\n".join(parcalar)

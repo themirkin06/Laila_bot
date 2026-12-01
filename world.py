@@ -422,7 +422,7 @@ def yan_karakter_bul(karakter_key: str, ad: str):
     for k in YAN_KARAKTERLER.get(karakter_key, []):
         if k["ad"].casefold() == ad:
             return k
-    return None
+    return _KONUK_KAYDI.get((karakter_key, ad))  # kullanıcının getirdiği konuklar
 
 
 def yan_karakter_notu(durum: dict, karakter_key: str, olasilik: float = 0.18, min_arali: int = 6, rng=None) -> str:
@@ -487,3 +487,121 @@ def yan_karakter_durumunu_guncelle(durum: dict, karakter_key: str, cevap: str, k
     if int(kayit.get("kalan", 0)) > 0:
         kayit["kalan"] = int(kayit["kalan"]) - 1
     return ""
+
+
+# ---------------------------------------------------------------------------
+# KONUKLAR: kullanıcının sohbette getirdiği herhangi bir kişi (Pelin, Kerem, Ahmet Abi...)
+# "X geldi", "yanımda X var", "X de burada" gibi cümlelerden otomatik algılanır; X aktif olarak
+# konuşur ({X} etiketiyle ayrı mesaj), "X gitti" denince ya da konuşma sönünce ayrılır.
+# ---------------------------------------------------------------------------
+KONUK_TUR_SURESI = 10  # kullanıcı adını anmasa da kaç tur yanında kalsın
+_KONUK_KAYDI: dict = {}  # (karakter_key, ad.casefold()) -> yan karakter sözlüğü (yan_karakter_bul için)
+_ISIM = r"[A-ZÇĞİÖŞÜ][a-zçğıöşü]{1,14}(?:\s+(?:Abi|Abla|Hanım|Bey|Teyze|Amca))?"
+_ROL_KELIMELERI = {
+    "arkadaşım": "kullanıcının arkadaşı", "arkadasim": "kullanıcının arkadaşı",
+    "kardeşim": "kullanıcının kardeşi", "kuzenim": "kullanıcının kuzeni",
+    "sevgilim": "kullanıcının sevgilisi", "eski sevgilim": "kullanıcının eski sevgilisi",
+    "komşum": "kullanıcının komşusu", "iş arkadaşım": "kullanıcının iş arkadaşı",
+    "ablam": "kullanıcının ablası", "abim": "kullanıcının abisi", "annem": "kullanıcının annesi",
+    "babam": "kullanıcının babası", "teyzem": "kullanıcının teyzesi", "amcam": "kullanıcının amcası",
+}
+_KONUK_YASAK = {
+    "Ben", "Sen", "Biz", "Siz", "Bugün", "Şimdi", "Yarın", "Evet", "Hayır", "Tamam", "Peki", "Neyse",
+    "Sonra", "Hani", "Bak", "Ama", "Fakat", "Çünkü", "Yine", "Hep", "Hiç", "Herkes", "Kimse", "Biri",
+    "Birisi", "Annem", "Babam", "Kardeşim", "Sevgilim", "Arkadaşım", "Komşum", "Yağmur", "Gece", "Akşam",
+    "Sabah", "Telegram", "Allah", "İnternet", "Kargo", "Pizza",
+}
+_GELDI_KALIPLARI = (
+    # "Pelin geldi", "Pelin de geldi", "arkadaşım Pelin geldi", "Pelin de burada/yanımda"
+    re.compile(r"(?:(?P<rol>[\wçğıöşü]+(?:\s[\wçğıöşü]+)?)\s+)?(?P<ad>" + _ISIM + r")\s+(?:de\s+|da\s+)?(?:geldi|yanıma geldi|yanımızda|yanımda|burada|buraya geldi|uğradı|katıldı)\b"),
+    # "yanımda Pelin var", "yanıma Pelin geldi", "Pelin de var burada"
+    re.compile(r"(?:(?P<rol>[\wçğıöşü]+)\s+)?(?:yanımda|yanımızda|yanıma|burada|kapıda)\s+(?P<ad>" + _ISIM + r")\s+(?:var|geldi|de var)\b"),
+)
+_AYRILDI_KALIBI = re.compile(r"(?P<ad>" + _ISIM + r")\s+(?:de\s+|da\s+)?(?:gitti|çıktı|ayrıldı|kalktı|gidiyor|çıkıyor)\b")
+
+
+def _konuk_rol(rol_ham: str) -> str:
+    rol = " ".join(str(rol_ham or "").casefold().split())
+    for anahtar, deger in _ROL_KELIMELERI.items():
+        if rol.endswith(anahtar):
+            return deger
+    return "kullanıcının tanıdığı biri"
+
+
+def konuk_algila(mesaj: str, karakter_key: str = ""):
+    """Mesajdan gelen konuğu bulur: (ad, rol) ya da None. Karakterlerin kendi adları konuk olamaz."""
+    metin = " ".join(str(mesaj or "").split())
+    if not metin:
+        return None
+    ana_adlar = {"leyla", "merve", "aslı", "asli", "dilek", "ece", "ayşe", "ayse", "asena"}
+    for kalip in _GELDI_KALIPLARI:
+        for m in kalip.finditer(metin):
+            ad = m.group("ad").strip()
+            ilk = ad.split()[0]
+            if ilk in _KONUK_YASAK or ilk.casefold() in ana_adlar:
+                continue
+            rol = _konuk_rol(m.groupdict().get("rol") or "")
+            return ad, rol
+    return None
+
+
+def konuk_ayrildi_mi(mesaj: str):
+    """'X gitti' gibi bir cümle varsa X'in adını döndürür."""
+    m = _AYRILDI_KALIBI.search(" ".join(str(mesaj or "").split()))
+    return m.group("ad").strip() if m else None
+
+
+def _konuk_sozlugu(ad: str, rol: str) -> dict:
+    return {"ad": ad, "rol": rol, "ton": "doğal, rahat, kendi kişiliğiyle; kısa cümleler", "olay": "yanınıza geldi"}
+
+
+def konuk_guncelle(durum: dict, karakter_key: str, mesaj: str) -> None:
+    """Kullanıcı mesajına göre konukları ekler, tazeler ya da ayrılmış sayar; kayıt defterini yeniler."""
+    alan = durum.setdefault("konuklar", {}).setdefault(karakter_key, {})
+    yeni = konuk_algila(mesaj, karakter_key)
+    if yeni:
+        ad, rol = yeni
+        if ad not in alan:
+            gunluk = durum.setdefault("gunluk", {}).setdefault(karakter_key, [])
+            gunluk.append({"zaman": datetime.now().astimezone().isoformat(),
+                           "icerik": f"{ad} ({rol}) kullanıcıyla birlikte yanımıza geldi."})
+        alan[ad] = {"rol": rol, "kalan": KONUK_TUR_SURESI}
+    ayrilan = konuk_ayrildi_mi(mesaj)
+    if ayrilan and ayrilan in alan:
+        alan[ayrilan]["kalan"] = 0
+    metin = str(mesaj or "")
+    for ad, k in list(alan.items()):
+        if ayrilan == ad:
+            k["kalan"] = 0
+        elif ad in metin and not (yeni and yeni[0] == ad):
+            k["kalan"] = max(int(k.get("kalan", 0)), KONUK_TUR_SURESI // 2)
+        elif not (yeni and yeni[0] == ad):
+            k["kalan"] = int(k.get("kalan", 0)) - 1
+        if int(k.get("kalan", 0)) > 0:
+            _KONUK_KAYDI[(karakter_key, ad.casefold())] = _konuk_sozlugu(ad, k.get("rol", ""))
+        else:
+            _KONUK_KAYDI.pop((karakter_key, ad.casefold()), None)
+    # Kullanıcının "X geldi" demesi aynı turda onu aktif yapar.
+    if yeni:
+        _KONUK_KAYDI[(karakter_key, yeni[0].casefold())] = _konuk_sozlugu(*yeni)
+
+
+def aktif_konuklar(durum: dict, karakter_key: str) -> list:
+    alan = durum.get("konuklar", {}).get(karakter_key, {})
+    return [(ad, k.get("rol", "")) for ad, k in alan.items() if int(k.get("kalan", 0)) > 0]
+
+
+def konuk_notu(durum: dict, karakter_key: str) -> str:
+    """Aktif konuklar için modele giden not: konuklar kendi ağızlarından, ayrı mesajla konuşur."""
+    konuklar = aktif_konuklar(durum, karakter_key)
+    if not konuklar:
+        return ""
+    satirlar = []
+    for ad, rol in konuklar[:2]:
+        satirlar.append(
+            f"{ad} ({rol}) şu an kullanıcıyla BİRLİKTE, sizin yanınızda. {ad} de sohbete aktif katılır: "
+            f"ana mesajını yaz, sonra yeni satıra {{{ad}}} yazıp {ad}'in 1-2 kısa cümlesini ekle (çoğu turda konuşsun). "
+            f"{ad}'in kişiliğini kullanıcının onun hakkında söylediklerinden çıkar; bilmediğin ayrıntıyı uydurma, "
+            f"{ad} da senin gibi doğal ve kısa konuşsun. Kullanıcı adına konuşma."
+        )
+    return "[KONUKLAR YANINIZDA] " + " ".join(satirlar) + " Konuk ayrılınca ya da konu bitince sadece sen konuş."

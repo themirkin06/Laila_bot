@@ -77,9 +77,7 @@ async def proaktif_kontrol(app, b):
             )
 
         ekstra += "\n\n" + b["zaman_notu"](karakter_key, d.get("son_kullanici_ts"))
-        uzun_not = b["hafiza_baglami"](d, karakter_key)
-        if uzun_not:
-            ekstra += "\n\n" + uzun_not
+        hafiza_notu = b["hafiza_blogu"](d, karakter_key, b["AI_HORDE_HAFIZA_BUTCE"])
 
         try:
             dusunce, cevap = await b["llm_cevap"](
@@ -92,6 +90,7 @@ async def proaktif_kontrol(app, b):
                 sahne=d.get("sahneler", {}).get(karakter_key),
                 duygu_notu=b["duygu_ozeti"](d, karakter_key),
                 dunya_notu=b["dunya_ozeti"](d, karakter_key),
+                hafiza_notu=hafiza_notu,
             )
             await b["cevabi_ilet"](
                 app.bot, chat_id, dusunce, cevap, karakter_key, d.get("ses_acik", False)
@@ -124,7 +123,7 @@ async def proaktif_kontrol(app, b):
 
             d_hafiza = b["hafiza_al"](d)
             d_hafiza.append({"role": "assistant", "content": b["hafiza_kaydi"](dusunce, cevap)})
-            b["hafizayi_kirp"](d_hafiza)
+            b["hafizayi_kirp"](d_hafiza, d)
             d["cevapsiz"] = d.get("cevapsiz", 0) + 1
             d["proaktif_sayi"] = d.get("proaktif_sayi", 0) + 1
             d["son_etkilesim"] = time.time()

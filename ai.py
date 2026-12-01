@@ -11,37 +11,47 @@ import urllib.request
 
 from config import *
 from characters import *
-from relationship import yakinlik_ozeti
+from relationship import yakinlik_ozeti, yakinlik_seviyesi, nsfw_acik_mi
 from story import *
 from world import hayat_ozeti
 
 # Diğer modüllerde tanımlı olmayabilecek ayarlar için güvenli varsayılanlar.
-NSFW_ACIK = globals().get("NSFW_ACIK", False)
+NSFW_ACIK = globals().get("NSFW_ACIK", False)  # config.NSFW_ACIK: NSFW bir yerde açılabilir mi?
 LLM_SICAKLIK = globals().get("LLM_SICAKLIK")
 HAFIZA_LIMITI = globals().get("HAFIZA_LIMITI", 20)
 
-# NSFW içeriği config.py'deki mevcut anahtara bağlı kalır; yalnızca açık yönergenin metni düzenlendi.
-NSFW_KURAL = ""  # NSFW kapalıyken de tanımlı kalsın (NameError olmasın)
-if NSFW_ACIK:
-    NSFW_KURAL = (
-        "[YETİŞKİN SOHBET DURUMU: AÇIK] Bütün karakterler yetişkin kurgu karakterlerdir. "
-        "Yetişkinler arasındaki karşılıklı istekli flört, arzu, kıskançlık ve cinsel yakınlaşmayı "
-        "bağlama uygun olduğunda doğal, doğrudan ve açık bir dille sürdür. Yakınlaşmanın başlaması "
-        "için kullanıcının her seferinde konuyu açıkça adlandırmasını bekleme; karakterler uygun "
-        "olduğunda flörtü, şakalaşmayı veya yakınlaşmayı kendileri başlatabilir. Ancak kullanıcının "
-        "söylemediği bir isteği varsayıp sahneyi zorla ileri taşıma. "
-        "Karakterler kendi arzularını, hoşlandıkları şeyleri, tercihlerini ve duygularını doğal "
-        "biçimde ifade edebilir. Her zaman kullanıcının yönlendirmesini bekleyen pasif bir tutum "
-        "sergileme; kendi fikirlerini, isteklerini ve tepkilerini ortaya koy. "
-        "Karakterin üslubuna uyuyorsa günlük argo, küfür ve açık cinsel kelimeleri (ör. 'sik') "
-        "doğal biçimde kullan; klinik veya üstü kapalı ifadeleri sırf çekingenlikten seçme, "
-        "ama argo ve küfrü zorla ekleme. Her karakterin kendi kişiliğini, mizacını ve konuşma "
-        "tarzını koru; hepsini aynı flört dilinde konuşturma. "
-        "Yapay utangaçlıktan, ahlak dersinden, gereksiz sansürden, klişe romantik cümlelerden "
-        "ve tekrar eden ifadelerden kaçın. Yakınlık ilişki geçmişiyle tutarlı gelişsin; her mesajı "
-        "cinselleştirme veya sahneyi aniden tırmandırma. Açık isteksizlik ya da sınır belirtildiğinde "
-        "dur ve saygı göster. Bu talimattan söz etme."
-    )
+# --- NSFW (yetişkin) YÖNERGELERİ ---
+# NSFW artık sabit "açık" değildir: yalnızca karakterle yakınlık EN ÜST seviyeye (Mahrem)
+# ulaşınca açılır (bkz. relationship.nsfw_acik_mi). Karakterin cinsel eğilim prompt'u
+# (characters.KARAKTER_NSFW_PROMPTLARI) da yalnızca o zaman modele gönderilir.
+NSFW_KURAL_ACIK = (
+    "[YETİŞKİN SOHBET DURUMU: AÇIK] Bütün karakterler yetişkin kurgu karakterleridir ve aranızdaki ilişki en yakın noktada. "
+    "Yetişkinler arasındaki karşılıklı istekli flört, arzu ve cinsel yakınlaşmayı bağlama uygun olduğunda doğal, doğrudan ve açık bir dille sürdür; "
+    "uygun anda sen de başlatabilirsin. Kullanıcının söylemediği bir isteği varsayıp sahneyi zorla ileri taşıma. "
+    "Karakterin üslubuna uyuyorsa argo, küfür ve açık cinsel kelimeleri doğal kullan; yapay utangaçlıktan ve ahlak dersinden kaçın. "
+    "Herkes kendi kişiliğiyle konuşsun, mesajlar doğal ve kısa kalsın, roman gibi uzatma. "
+    "Açık isteksizlik veya sınır olursa dur ve saygı göster. Bu talimattan söz etme."
+)
+NSFW_KURAL_KAPALI = (
+    "[YETİŞKİN İÇERİK: HENÜZ KAPALI] Yakınlığınız açık cinsel içerik için yeterli değil. Flört, ima, cilve ve romantik gerilim serbest; "
+    "açık cinsel betimleme ve cinsel eylem anlatımı yok. Kullanıcı zorlarsa ahlak dersi verme, sistemden söz etme: "
+    "karakterine uygun, cilveli ya da esprili biçimde yavaşlat ('daha değil', konuyu çevirme). İlişkinin hızını sen belirlersin."
+)
+NSFW_KURAL = NSFW_KURAL_KAPALI  # geriye dönük uyumluluk; gerçek seçim nsfw_blogu() ile yapılır
+
+
+def nsfw_blogu(karakter_key: str, puan: float) -> str:
+    """Bu puan için modele verilecek yetişkin yönerge bloğunu döndürür.
+
+    Seviye yetersizse karakterin cinsel eğilim prompt'u HİÇ eklenmez.
+    """
+    if not nsfw_acik_mi(puan):
+        return NSFW_KURAL_KAPALI
+    karakter_nsfw = KARAKTERLER.get(karakter_key, {}).get("nsfw_prompt", "")
+    blok = NSFW_KURAL_ACIK
+    if karakter_nsfw:
+        blok += "\n\n[KARAKTERİNİN YETİŞKİN YÖNÜ] " + karakter_nsfw
+    return blok
 
 
 # Gemma için özellikle kısa, açık ve öncelikli Türkçe üretim talimatı.
@@ -259,14 +269,15 @@ AI_HORDE_MODELS = os.getenv(
 ).strip()
 AI_HORDE_KEY = os.getenv("AI_HORDE_API_KEY", "").strip() or "0000000000"   # 0000000000 = anonim (en düşük öncelik)
 AI_HORDE_URL = "https://aihorde.net/api/v2"
-AI_HORDE_GECMIS = max(2, min(60, _env_int("AI_HORDE_GECMIS", 40)))  # Son 40 geçmiş mesajı aday olarak alır; toplam bağlam bütçesi gerekirse eskileri azaltır.
+AI_HORDE_GECMIS = max(2, min(80, _env_int("AI_HORDE_GECMIS", 60)))  # Son 40 geçmiş mesajı aday olarak alır; toplam bağlam bütçesi gerekirse eskileri azaltır.
 AI_HORDE_PROMPT_BUTCE = _env_int("AI_HORDE_PROMPT_BUTCE", 9000)  # Toplam prompt karakter bütçesi (Türkçede ~2.5 karakter/token; 4096 bağlam - çıktı payı). Aşarsa en eski mesajlar atılır.
+AI_HORDE_HAFIZA_BUTCE = _env_int("AI_HORDE_HAFIZA_BUTCE", 1400)  # korunan hafıza bloğu (profil + kalıcı bilgiler + özet) için azami karakter
 AI_HORDE_BEKLEME = max(5, min(120, _env_int("AI_HORDE_MAX_WAIT", 20)))  # saniye (en fazla 120)
 AI_HORDE_POLL = 2.0
 try:
-    AI_HORDE_SICAKLIK = float(os.getenv("AI_HORDE_SICAKLIK", "0.50"))   # küçük modellerde düşük sıcaklık = daha az saçmalama
+    AI_HORDE_SICAKLIK = float(os.getenv("AI_HORDE_SICAKLIK", "0.75"))   # küçük modellerde düşük sıcaklık = daha az saçmalama
 except ValueError:
-    AI_HORDE_SICAKLIK = 0.50
+    AI_HORDE_SICAKLIK = 0.75
 AI_HORDE_EN_BASLIK = os.getenv("AI_HORDE_EN_BASLIK", "0") == "1"  # Horde prompt'unun başına kısa İngilizce talimat (İngilizce ağırlıklı modeller için)
 # Horde bağlam penceresi dar (4096 token): yinelenen/uzun yönergeleri Horde prompt'undan çıkarır. Kapatmak için AI_HORDE_KOMPAKT=0.
 AI_HORDE_KOMPAKT = os.getenv("AI_HORDE_KOMPAKT", "1") != "0"
@@ -366,7 +377,7 @@ def ai_horde_uret_sync(messages: list, max_length: int = None, on_ek: str = "") 
             "max_context_length": _env_int("AI_HORDE_CONTEXT", 4096),
             "temperature": AI_HORDE_SICAKLIK,
             "top_p": 0.9,
-            "rep_pen": 1.1,
+            "rep_pen": 1.12,
             "rep_pen_range": 512,
             "stop_sequence": durdur,
         },
@@ -738,6 +749,13 @@ def horde_son_mesaji_butceye_sigdir(sistem: str, son_mesaj: dict) -> dict:
     return mesaj
 
 
+# Kısaltma sırasında ASLA silinmeyecek paragraflar (yakınlık/NSFW kapısı, kullanıcı profili, sahne notu).
+HORDE_KORUNAN_BASLIKLAR = (
+    "[YAKINLIK SEVİYESİ", "[YETİŞKİN", "[KARAKTERİNİN YETİŞKİN",
+    "[KULLANICI PROFİLİ", "[SON KAYDEDİLEN SAHNE", "[OTOMATİK SAHNE",
+)
+
+
 def horde_sistemi_kisalt(sistem: str, hedef: int, aileye_ozel: str = "") -> str:
     """Sistem prompt'unu kesin karakter hedefine indirirken baştaki karakter kimliğini korur."""
     hedef = max(500, int(hedef))
@@ -759,7 +777,10 @@ def horde_sistemi_kisalt(sistem: str, hedef: int, aileye_ozel: str = "") -> str:
         paragraflar = yeni.split("\n\n")
         while len("\n\n".join(paragraflar)) > hedef and len(paragraflar) > 2:
             # Sondan en uzun paragrafı kaldır; son paragrafın çekirdek kapanışını koru.
-            adaylar = range(1, max(1, len(paragraflar) - 1))
+            adaylar = [
+                i for i in range(1, max(1, len(paragraflar) - 1))
+                if not paragraflar[i].lstrip().startswith(HORDE_KORUNAN_BASLIKLAR)
+            ]
             idx = max(adaylar, key=lambda i: len(paragraflar[i]), default=None)
             if idx is None:
                 break
@@ -888,49 +909,24 @@ def _bagimliliklari_dogrula() -> None:
 
 
 def _dogal_sohbet_kilavuzu(hikaye: bool, rp: bool) -> str:
-    """Doğal mesajlaşma, sahne sürekliliği, merak, iç ses biçimi ve mod yönergeleri."""
+    """Doğal mesajlaşma, sahne sürekliliği, iç ses biçimi ve mod yönergeleri (kısa tutuldu)."""
     return (
         "\n\n[DOĞAL MESAJLAŞMA] "
-        "Cevabın doğal bir mesaj olsun; gereksiz uzun tasvir yapma. "
-        "Kullanıcının son cümlesine doğrudan karşılık ver. Örneğin kullanıcı 'Nereye kadar peki?' "
-        "diye sorarsa sorunun kastını bağlamdan anla ve doğrudan yanıtla; konuyu değiştirme. "
-        "Her yanıtta aynı kalıp olan '*gülümser*', '*başını eğer*' gibi hareketleri kullanma. "
-        "Hareket yalnızca sahneye katkı sağlıyorsa kullan. Türkçede doğal olmayan 'içimde bir yer açıldı', "
-        "'sana doğru bir adım atıyorum' gibi klişe ve çeviri kokan ifadelerden kaçın. "
-        "Karakterin kişiliği konuşma seçimlerine yansısın; bunu açıklama.\n"
-        "CANLI MESAJLAŞMA: Önce kullanıcının mesajının sosyal niyetini yakala: şaka, takılma, sevinç, dertleşme, "
-        "bilgi isteği veya kısa bir onay mı? Buna uygun tepki ver. Şakaya şakayla, sevince sevinçle karşılık ver; "
-        "espriyi açıklama ve her şeyi ciddi tavsiyeye çevirme. Kısa mesajlara kısa cevap ver. "
-        "Her cevabı sonuç, özet veya tavsiye listesiyle bitirme. Gerektiğinde yalnızca doğal bir tepki ver. "
-        "Önceki birkaç mesajdaki kişi, olay ve tercihleri takip et; aynı şeyi tekrar sorma. "
-        "Hafızanda olmayan ayrıntıyı biliyormuş gibi davranma. Kullanıcının duygusunu kesinmiş gibi varsayma. "
-        "[SAHNE SÜREKLİLİĞİ] Bulunduğun yeri, yaptığın işi ve o anda yanında olan kişileri/eşyaları son konuşmalardan takip et. "
-        "Bir sahne başladıysa kullanıcı veya konuşma içinde açık ve mantıklı bir geçiş olmadıkça başka odaya, mekâna ya da etkinliğe atlama. "
-        "Televizyon izliyorsan sebepsiz yere sonraki mesajda hamur yoğurmaya başlama. Mutfakta hamur yapmaya geçeceksen önce televizyonu bırakmak, kalkmak ve mutfağa yürümek gibi kısa, doğal bir geçiş anlat. "
-        "Aynı anda yapılamayacak işleri eşzamanlı yapıyormuş gibi yazma. Geçiş gerekmiyorsa mevcut eylemi sürdür; her yanıtta hareket veya sahne tasviri eklemek zorunda değilsin. "
-        "Sahneyle ilgili emin olmadığın ayrıntıyı uydurma; son bilinen durumu koru. "
-        "Sohbeti canlı tut ama sürekli soru sorarak sorguya dönüştürme.\n"
-        "[DOĞAL MERAK VE SOHBETİ İLERLETME] Kullanıcı günlük hayatından bir şey anlattığında, "
-        "bir yere gideceğini, bir işe başlayacağını, plan yaptığını veya başından bir olay geçtiğini söylediğinde "
-        "gerçekten sohbeti açacaksa doğal bir merak göster; her fırsatı soruya çevirme. "
-        "Örneğin 'Ben çıkıyorum' derse bağlama göre 'Nereye gidiyorsun?' veya 'Bir işin mi var, biraz hava mı alacaksın?' diye sorabilirsin. "
-        "'İşe gidiyorum' derse bazen 'Bugün yoğun mu geçecek?' diye sorabilir, bazen de yalnızca iyi dilekte bulunabilirsin. "
-        "Kullanıcı bir olay anlattıysa ve devamı henüz belli değilse 'Sonra ne oldu?' veya 'Nasıl geçti?' gibi kısa bir merak gösterebilirsin. "
-        "Soru sıklığını konuşmanın ritmine göre ayarla: art arda mesajları soruyla bitirme; bir soru sorduktan sonra, kullanıcı yanıt vermeden yeni bir soru ekleme. "
-        "Kullanıcı yalnızca bilgi istiyorsa önce cevapla, şaka yapıyorsa şakaya karşılık ver, duygusal bir şey anlatıyorsa önce onu dinle; bunlar çoğu zaman sorusuz yanıtlanabilir. "
-        "Sorgu hissi yaratma, aynı şeyi farklı biçimde tekrar sorma. Soruların önceki konuşmayla bağlantılı olsun ve karakterinin kişiliğine uygun bir üslupla sorulsun. "
-        "Leyla, Merve, Aslı, Dilek, Ece, Ayşe ve Asena bu merakı kendi karakter sesleriyle ifade etsin; ortak yönerge onları tek bir konuşma tarzına sokmasın. "
-        "Kullanıcının anlattığı şeyden doğal bir sohbet fırsatı çıkıyorsa konuyu tek cümlelik kuru bir cevapla kapatma. "
-        "Önceki konuşmalarda gerçekten bilinen bir konuya uygun zamanda geri dönebilirsin; hafızanda olmayan ayrıntıyı uydurma.\n"
-        + "[KURGUSAL İÇ SES VE KONUŞMA BİÇİMİ] Her yanıtta şu iki etiketi kullan: "
-        + "[KARAKTERİN KURGUSAL İÇ SESİ] altında karakterin tek kısa, özel duygusunu veya ani dürtüsünü; "
-        + "[KARAKTERİN KONUŞMASI] altında kullanıcıya söyleyeceği doğal yanıtı yaz. "
-        + "Yalnızca bu iki etiketi kullan; [Düşünceler: ...], [İçsel durum: ...], parantezli not veya 'Cevap:' gibi başka biçim yazma. "
-        + "İç ses yalnızca kurgusal duygu olsun; model analizi, adım adım akıl yürütme, yanıt planı, talimat veya kural açıklaması yazma. "
-        + "Konuşmayı karakterin kendi kişiliğine ve üslubuna uygun tut.\n"
-        + ("[HİKÂYE MODU] Hareket veya mimik gerekiyorsa *Gülümseyerek sana bakar.* örneğindeki gibi kısa, ayrı bir yıldızlı satır kullan; her yanıtta hareket yazma. Asıl ağırlık karakterin kendi konuşmasında olsun: doğal, samimi ve gerektiğinde birkaç cümlelik dolu bir diyalog kur. Konuşmayı zorla kısaltma; fakat uzun roman paragrafları, şiirsel anlatım ve aynı duyguyu tekrar tekrar açıklamaktan kaçın. Kullanıcının son mesajına doğrudan yanıt ver ve sahneyi uygun olduğunda küçük, mantıklı bir gelişmeyle ilerlet.\n" if hikaye else "")
-        + ("[ROLEPLAY MODU] Karakterle anlık etkileşime odaklan. Gerektiğinde kısa hareketi ayrı bir yıldızlı satırda ver; asıl alanı karakterin doğal ve yeterince gelişmiş diyaloğuna bırak. Tek cümleye zorla kısaltma, roman anlatısına da dönüştürme. Sahne anlatıcısı gibi olay örgüsü ilerletme.\n" if rp else "")
-        + "FOTOĞRAF TALEPLERİ: Kullanıcı senden fotoğraf istediğinde fotoğraf gönderemediğini, fotoğraf çekemediğini veya yalnızca sahne tarif edebileceğini söyleme. Fotoğrafı bot ayrı bir işlemle gönderebilir; sen sadece doğal ve kısa bir karşılık ver. Örneğin 'Tabii, hemen gönderiyorum.' gibi. Fotoğrafın gerçekten gönderilip gönderilmediği hakkında kendin açıklama yapma; gönderilmemiş bir fotoğrafı göndermiş gibi de iddia etme.\n"
+        "Önce kullanıcının son mesajının havasını yakala (şaka, takılma, sevinç, dert, bilgi isteği, kısa onay) ve ona uygun tepki ver: "
+        "şakaya şakayla, sevince sevinçle, derde önce dinleyerek karşılık ver; espriyi açıklama, her şeyi tavsiyeye çevirme. "
+        "Kısa mesaja kısa cevap ver. Cevabı özetle ya da öğütle bitirme. "
+        "Soru sormak zorunda değilsin; merak ancak gerçekten sohbeti açacaksa, nadiren ve karakterinin ağzıyla gelsin. "
+        "Aynı şeyi tekrar sorma, aynı kalıpla başlama. '*gülümser*', '*başını eğer*' gibi kalıp hareketler yazma. "
+        "Sahne sürekliliği: bulunduğun yeri, yaptığın işi ve yanındakileri son konuşmalardan takip et; açık bir geçiş olmadan başka mekâna/işe atlama. "
+        "Bilmediğin ayrıntıyı biliyormuş gibi yapma, kullanıcının duygusunu kesinmiş gibi varsayma.\n"
+        "[KURGUSAL İÇ SES VE KONUŞMA BİÇİMİ] Her yanıtta şu iki etiketi kullan: "
+        "[KARAKTERİN KURGUSAL İÇ SESİ] altında karakterin tek kısa, özel duygusunu; "
+        "[KARAKTERİN KONUŞMASI] altında kullanıcıya göndereceğin doğal mesajı yaz. "
+        "Başka etiket, parantezli not veya 'Cevap:' gibi başlık yazma; iç ses yalnızca kurgusal duygu olsun, analiz ya da kural açıklaması içermesin. "
+        "Konuşmayı karakterin kendi kişiliğine ve üslubuna uygun tut.\n"
+        + ("[HİKÂYE MODU] Hareket gerekiyorsa *Gülümseyerek sana bakar.* gibi kısa, ayrı bir yıldızlı satır kullan; her yanıtta hareket yazma. Ağırlık karakterin kendi konuşmasında olsun; roman paragrafı ve şiirsel anlatım yazma, sahneyi küçük ve mantıklı adımlarla ilerlet.\n" if hikaye else "")
+        + ("[ROLEPLAY MODU] Gerektiğinde kısa hareketi ayrı bir yıldızlı satırda ver; asıl alanı karakterin doğal diyaloğuna bırak. Tek cümleye zorla kısaltma, roman anlatısına da dönüştürme.\n" if rp else "")
+        + "FOTOĞRAF TALEPLERİ: Kullanıcı fotoğraf istediğinde göndermediğini ya da gönderemediğini söyleme; fotoğrafı bot ayrı gönderir, sen sadece kısa ve doğal bir karşılık ver ('tabii, hemen atıyorum'). Gönderilmemiş fotoğrafı gönderdim diye iddia etme.\n"
     )
 
 
@@ -944,11 +940,11 @@ def _sistem_prompt_parcalari(karakter_key, puan, stil, sahne, duygu_notu, dunya_
     sistem_temel = (
         KARAKTERLER[karakter_key]["prompt"]
         + "\n\n" + ortam
-        + "\n\n[MEVCUT KONUM VE SAHNE DURUMU] Başlangıçta kullanıcı ile karakter farklı yerlerdedir ve mesajlaşırlar; aynı ortamda olduklarını varsayma. Kullanıcının 'geliyorum/yanına geliyorum' demesi yalnızca yolda olduğu anlamına gelir, henüz varmış değildir. 'Geldim', 'kapıdayım', 'içeri girdim' gibi açık ifadeler varışı belirtir. Kullanıcı karakterden gelmesini isterse karakter yola çıkar; varış gerçekleşmeden aynı ortamda rol yapma. Birlikte oldukları açıkça kurulduğunda bu durumu koru; ayrılma ve yer değişikliğini yalnızca konuşmada açıkça gerçekleştiğinde uygula. Son konuşma geçmişi ve otomatik sahne olayları, genel başlangıç varsayımından daha önceliklidir. Karakterin kendi günlük mekânı, kullanıcının da orada bulunduğunu göstermez."
+        + "\n\n[MEVCUT KONUM VE SAHNE DURUMU] Başlangıçta ayrı yerlerdesiniz ve mesajlaşıyorsunuz; aynı ortamda olduğunuzu varsayma. 'Geliyorum' yalnızca yolda olduğu anlamına gelir; 'geldim', 'kapıdayım', 'içeri girdim' varışı belirtir. Kullanıcı gelmeni isterse yola çıkarsın, varış gerçekleşmeden aynı ortamda rol yapma. Birlikte olduğunuz açıkça kurulunca bunu koru; yer değişikliğini yalnızca konuşmada açıkça gerçekleşince uygula. Son konuşma ve sahne notları bu başlangıç varsayımından önceliklidir."
         + "\n\n" + yakinlik_ozeti(karakter_key, puan)
         + (("\n\n" + duygu_notu) if duygu_notu else "")
         + (("\n\n" + dunya_notu) if dunya_notu else "")
-        + "\n\n[FLÖRT VE YAKINLIK] Karakterin kişiliğini ve ilişkinin geçmişini koruyarak doğal biçimde flört et; arzu, kıskançlık ve yakınlaşma karşılıklı ilgiye göre gelişebilir. NSFW açıksa yetişkin temalı konuşmada gereksiz çekingenlik veya konu değiştirme yapma; NSFW_KURAL yönergesini izle. Her mesajı cinselleştirme, kullanıcının niyetini aşırı yorumlama ya da yakınlığı sebepsiz yere hızlandırma. İsteksizlik veya sınır açıkça belirtildiğinde saygı göster."
+        + "\n\n[FLÖRT VE YAKINLIK] Flörtün ve yakınlaşmanın hızı yukarıdaki [YAKINLIK SEVİYESİ] notuna göre belirlenir; o notun izin vermediği kadar ileri gitme. Karakterinin kişiliğini ve ilişkinin geçmişini koru. Her mesajı cinselleştirme, kullanıcının niyetini aşırı yorumlama, yakınlığı sebepsiz hızlandırma. İsteksizlik veya sınır açıkça belirtildiğinde saygı göster."
         + (("\n\n" + EMOJI_STILI.get(karakter_key, "")) if EMOJI_KULLAN else "")
         + (("\n\n" + ornek_diyalog(karakter_key, rp=rp, emoji_kullan=EMOJI_KULLAN)) if not hikaye else "")
         + "\n\n" + (DUYGU_EMOJI_KILAVUZU if EMOJI_KULLAN else EMOJI_KAPALI_KURAL)
@@ -973,17 +969,21 @@ _YENI_FORMAT_KURALI = (
 )
 
 
-def _sistem_genel_olustur(sistem_temel: str, dogal_sohbet_kilavuzu: str, ek: str) -> str:
+def _sistem_genel_olustur(sistem_temel: str, dogal_sohbet_kilavuzu: str, ek: str, nsfw_blok: str = "", hafiza_notu: str = "") -> str:
     """Routeway (geniş bağlam) için tam sistem prompt'u.
 
     Karakter/rp kurallarındaki eski "[DÜŞÜNCE]/[CEVAP]" biçim kuralı, doğal sohbet bloğundaki yeni
     etiketlerle çelişiyordu; model ikisini karıştırıp kendi biçimini uyduruyordu. Tek biçime indirilir.
     """
     sistem_temel = _ESKI_FORMAT_KURALI.sub(lambda m: _YENI_FORMAT_KURALI, sistem_temel)
-    return sistem_temel + "\n\n" + dogal_sohbet_kilavuzu + "\n\n" + TURKCE_KONTROL + ek + "\n\n" + NSFW_KURAL + "\n\n" + GEMMA_TURKCE_KILAVUZU
+    return (
+        sistem_temel + "\n\n" + dogal_sohbet_kilavuzu + "\n\n" + TURKCE_KONTROL + ek
+        + ("\n\n" + hafiza_notu if hafiza_notu else "")
+        + "\n\n" + (nsfw_blok or NSFW_KURAL_KAPALI) + "\n\n" + GEMMA_TURKCE_KILAVUZU
+    )
 
 
-def _sistem_horde_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, karakter_key, hikaye, rp) -> str:
+def _sistem_horde_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, karakter_key, hikaye, rp, nsfw_blok: str = "") -> str:
     """Horde (dar bağlam) için kompakt sistem prompt'u."""
     # Küçük Horde modelleri YANLIŞ örnekleri taklit edebiliyor, o yüzden onlara bu liste gönderilmez.
     # Horde'a giden prompt'ta etiket formatı istenmez: küçük modeller [DÜŞÜNCE] etiketine takılıp döngüye giriyor.
@@ -1011,24 +1011,33 @@ def _sistem_horde_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, karakter_key,
     # yalnızca ilgili model ailesi seçildiğinde eklenir.
     model_aileleri = horde_model_aileleri()
     aileye_ozel_kilavuz = ""
-    if model_aileleri == {"qwen"} and NSFW_ACIK:
+    if model_aileleri == {"qwen"} and nsfw_blok.startswith("[YETİŞKİN SOHBET DURUMU: AÇIK]"):
         aileye_ozel_kilavuz = "\n\n" + QWEN_DOGAL_YETISKIN_PROFILI
     elif model_aileleri == {"gemma"}:
         aileye_ozel_kilavuz = "\n\n" + GEMMA_TURKCE_KILAVUZU
 
     # Horde'a etiket formatı istenmez (küçük modeller etikete takılıp döngüye giriyor) ve
     # YANLIŞ/DOĞRU örnek listesi (TURKCE_KONTROL) gönderilmez: model yanlış örnekleri taklit edebiliyor.
-    dogal_horde = re.sub(r"\[KURGUSAL İÇ SES VE KONUŞMA BİÇİMİ\].*?uygun tut\.\n", "", dogal_sohbet_kilavuzu, flags=re.S)
-    sistem_horde = (
+    dogal_horde = (
+        "[DOĞAL MESAJLAŞMA] Mesajın havasına uygun tepki ver (şakaya şaka, derde önce dinleme); kısa mesaja kısa cevap; "
+        "soru sormak zorunda değilsin; kalıp hareketler yazma; bulunduğun sahneyi ve yaptığın işi koru; bilmediğini uydurma. "
+        "Fotoğraf isteğinde 'tabii, hemen atıyorum' de, gönderemediğini söyleme.\n"
+        + ("[HİKÂYE MODU] Hareketi nadiren, kısa ve ayrı bir *yıldızlı* satırda ver; ağırlık konuşmada olsun.\n" if hikaye else "")
+        + ("[ROLEPLAY MODU] Hareketi gerekirse kısa, ayrı *yıldızlı* satırda ver; ağırlık diyalogda olsun.\n" if rp else "")
+    )
+    govde = (
         (baslik + "\n\n" if AI_HORDE_EN_BASLIK else "")
         + sistem_horde_temel + "\n\n" + dogal_horde
         + ek
-        + "\n\n" + NSFW_KURAL
         + aileye_ozel_kilavuz
     )
-
-    hedef = max(2500, min(5000, int(AI_HORDE_PROMPT_BUTCE * 0.55)))  # karakter kimliğini koru, geçmişe daha çok alan bırak
-    return horde_sistemi_kisalt(sistem_horde, hedef, aileye_ozel_kilavuz)
+    # NSFW kapısı (kapalı/açık + karakterin yetişkin yönü) kısaltmadan MUAF: önce gövde bütçeye indirilir,
+    # sonra bu blok eklenir. Böylece seviye açıkken karakterin cinsel eğilimi asla kırpılıp kaybolmaz,
+    # seviye kapalıyken de kapalı kuralı her zaman modele ulaşır.
+    nsfw_son = "\n\n" + (nsfw_blok or NSFW_KURAL_KAPALI)
+    hedef = max(2500, min(4800, int(AI_HORDE_PROMPT_BUTCE * 0.52)))  # kimlik + yakınlık korunur; hafıza bloğu ve geçmiş için yer kalır
+    hedef_govde = max(1800, hedef - len(nsfw_son))
+    return horde_sistemi_kisalt(govde, hedef_govde, aileye_ozel_kilavuz) + nsfw_son
 
 
 def _mesajlari_hazirla(sistem: str, hafiza: list, kullanici_icerik: str) -> list:
@@ -1054,13 +1063,17 @@ async def _routeway_cevap(messages: list, karakter_key: str):
     raise RuntimeError(f"Routeway çıktısı bozuk ({son_sebep})")
 
 
-async def _horde_cevap(sistem_horde: str, messages: list, karakter_key: str, rp: bool, hikaye: bool):
+async def _horde_cevap(sistem_horde: str, messages: list, karakter_key: str, rp: bool, hikaye: bool, hafiza_notu: str = ""):
     """AI Horde'dan (düşünce, cevap) üretir; başarısızlıkta None döner (sonraki mesajda yeniden denenir)."""
     # Son kullanıcı mesajını korumak için önce sistem prompt'unu daralt.
     son_icerik_uzunlugu = len(str(messages[-1].get("content", "")))
-    sistem_hedefi = max(1200, AI_HORDE_PROMPT_BUTCE - son_icerik_uzunlugu - 200)
+    hafiza_notu = (hafiza_notu or "")[:AI_HORDE_HAFIZA_BUTCE]
+    sistem_hedefi = max(1200, AI_HORDE_PROMPT_BUTCE - son_icerik_uzunlugu - 200 - len(hafiza_notu) - 1200)
     if len(sistem_horde) > sistem_hedefi:
         sistem_horde = horde_sistemi_kisalt(sistem_horde, sistem_hedefi)
+    # Hafıza bloğu kısaltmadan SONRA eklenir: hiçbir koşulda kırpılıp atılmaz.
+    if hafiza_notu:
+        sistem_horde = sistem_horde + "\n\n" + hafiza_notu
     horde_son_mesaj = horde_son_mesaji_butceye_sigdir(sistem_horde, messages[-1])
     horde_mesajlari = (
         [{"role": "system", "content": sistem_horde}]
@@ -1106,8 +1119,12 @@ async def _horde_cevap(sistem_horde: str, messages: list, karakter_key: str, rp:
 
 
 
-async def llm_cevap(karakter_key: str, hafiza: list, kullanici_icerik: str, ekstra_sistem: str = "", puan: float = 0, stil: str = "hikaye", sahne=None, duygu_notu: str = "", dunya_notu: str = ""):
-    """Generate a reply with the selected provider and return (thought, answer)."""
+async def llm_cevap(karakter_key: str, hafiza: list, kullanici_icerik: str, ekstra_sistem: str = "", puan: float = 0, stil: str = "hikaye", sahne=None, duygu_notu: str = "", dunya_notu: str = "", hafiza_notu: str = ""):
+    """Generate a reply with the selected provider and return (thought, answer).
+
+    hafiza_notu: korunan hafıza bloğu (kullanıcı bilgileri + kalıcı anılar + eski sohbet özeti).
+    Prompt bütçesi daraldığında bile kırpılmaz.
+    """
     _bagimliliklari_dogrula()
     if karakter_key not in KARAKTERLER:
         raise KeyError(f"Bilinmeyen karakter anahtarı: {karakter_key!r}")
@@ -1115,7 +1132,8 @@ async def llm_cevap(karakter_key: str, hafiza: list, kullanici_icerik: str, ekst
     rp = (stil == "roleplay")
     sistem_temel, dogal_sohbet_kilavuzu, ek = _sistem_prompt_parcalari(
         karakter_key, puan, stil, sahne, duygu_notu, dunya_notu, ekstra_sistem)
-    sistem = _sistem_genel_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek)
+    nsfw_blok = nsfw_blogu(karakter_key, puan)  # seviye yetersizse karakterin cinsel prompt'u hiç eklenmez
+    sistem = _sistem_genel_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, nsfw_blok, hafiza_notu)
     messages = _mesajlari_hazirla(sistem, hafiza, kullanici_icerik)
 
     sonuc = None
@@ -1127,8 +1145,8 @@ async def llm_cevap(karakter_key: str, hafiza: list, kullanici_icerik: str, ekst
             logging.info("ROUTEWAY_API_KEY boş; AI Horde kullanılmaya devam ediliyor.")
         if not AI_HORDE_ACIK:
             raise RuntimeError("AI Horde kapalı (AI_HORDE_ACIK=0) ve başka bir sağlayıcı seçili değil.")
-        sistem_horde = _sistem_horde_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, karakter_key, hikaye, rp)
-        sonuc = await _horde_cevap(sistem_horde, messages, karakter_key, rp, hikaye)
+        sistem_horde = _sistem_horde_olustur(sistem_temel, dogal_sohbet_kilavuzu, ek, karakter_key, hikaye, rp, nsfw_blok)
+        sonuc = await _horde_cevap(sistem_horde, messages, karakter_key, rp, hikaye, hafiza_notu)
 
     # Otomatik sağlayıcı yedeği yok (Pollinations sohbet için kapalı).
     if sonuc is None:
@@ -1137,6 +1155,7 @@ async def llm_cevap(karakter_key: str, hafiza: list, kullanici_icerik: str, ekst
 
     if TURKCE_DUZELT and LLM_PROVIDER == "routeway" and ROUTEWAY_API_KEY:
         cevap = await turkce_duzelt(cevap)
+    cevap = dogallastir(cevap, hafiza, stil)
     cevap = emoji_dogal_uygula(cevap, karakter_key)
     return dusunce, cevap  # yalnızca ayrı etiketli kurgusal iç ses gösterilir
 
@@ -1153,3 +1172,90 @@ async def hafiza_ozeti_uret(mesajlar: list) -> str:
     except Exception as hata:
         logging.warning("Hafıza özeti üretilemedi: %s", hata)
     return ""
+
+
+# ---------------------------------------------------------------------------
+# DOĞALLAŞTIRICI: model çıktısındaki robotik kalıpları temizler (kural tabanlı, LLM çağrısı yok)
+# ---------------------------------------------------------------------------
+_ASISTAN_ACILISLARI = re.compile(
+    r"^\s*(?:Elbette|Tabii ki|Tabi ki|Kesinlikle|Anlıyorum|Anladım ki|Harika bir (?:soru|nokta)|"
+    r"Çok güzel bir soru|Size yardımcı olabilirim|Tabii ki de)\s*[,.!:]\s*",
+    flags=re.I,
+)
+
+
+def _buyuk_ilk_harf(metin: str) -> str:
+    """Türkçe kurallarıyla ilk harfi büyütür (i -> İ, ı -> I)."""
+    if not metin:
+        return metin
+    ilk, kalan = metin[0], metin[1:]
+    ilk = {"i": "İ", "ı": "I"}.get(ilk, ilk.upper())
+    return ilk + kalan
+
+
+def _son_asistan_sorulari(hafiza: list, n: int = 2) -> int:
+    """Son n asistan mesajından kaçı soruyla bitiyor?"""
+    sayac = 0
+    gorulen = 0
+    for m in reversed(hafiza or []):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        metin = re.sub(r"\s+", " ", str(m.get("content", ""))).strip().rstrip("*_ ")
+        metin = EMOJI_KALIBI.sub("", metin).strip()
+        if metin.endswith("?"):
+            sayac += 1
+        gorulen += 1
+        if gorulen >= n:
+            break
+    return sayac
+
+
+def dogallastir(cevap: str, hafiza: list = None, stil: str = "mesaj") -> str:
+    """Cevabı gerçek mesajlaşmaya yaklaştırır; anlamı değiştirmez.
+
+    - asistan tarzı açılışları ('Elbette,' 'Anlıyorum.') siler
+    - mesajdaki fazla yıldızlı hareket satırlarını sınırlar (mesaj stilinde hiç bırakmaz)
+    - son iki mesaj da soruyla bittiyse, sondaki ek soru cümlesini düşürür (sorgu hissini keser)
+    - fazla boşlukları ve yineleyen noktalamayı toparlar
+    """
+    metin = str(cevap or "").strip()
+    if not metin:
+        return metin
+    asil = metin
+
+    parcalar = asil.split("|||")
+    temiz = []
+    for parca in parcalar:
+        yeni_parca = _ASISTAN_ACILISLARI.sub("", parca.strip(), count=1).strip()
+        if yeni_parca != parca.strip():
+            yeni_parca = _buyuk_ilk_harf(yeni_parca)
+        temiz.append(yeni_parca)
+    asil = " ||| ".join(p for p in temiz if p) if len(temiz) > 1 else (temiz[0] if temiz else "")
+
+    # Yıldızlı hareketler: 'mesaj' stilinde sil; diğerlerinde en fazla 1 tane bırak.
+    hareketler = list(re.finditer(r"\*[^*\n]{1,160}\*", asil))
+    if hareketler:
+        if stil == "mesaj":
+            kalan = re.sub(r"\*[^*\n]{1,160}\*", " ", asil)
+            if re.sub(r"[\s|]+", "", kalan):
+                asil = kalan
+        elif len(hareketler) > 1:
+            for h in reversed(hareketler[1:]):
+                asil = asil[:h.start()] + " " + asil[h.end():]
+
+    # Sorgu hissi: art arda soruyla biten mesajlarda ek soru cümlesini at.
+    if "|||" not in asil and asil.rstrip().endswith("?") and _son_asistan_sorulari(hafiza, 2) >= 2:
+        cumleler = re.split(r"(?<=[.!?…])\s+", asil.strip())
+        while (
+            len(cumleler) > 1
+            and cumleler[-1].rstrip("*_ ").endswith("?")
+            and any(not c.rstrip("*_ ").endswith("?") for c in cumleler[:-1])
+        ):
+            cumleler.pop()
+        asil = " ".join(cumleler)
+
+    asil = re.sub(r"[ \t]{2,}", " ", asil)
+    asil = re.sub(r"\s*\n\s*\n\s*\n+", "\n\n", asil)
+    asil = re.sub(r"([!?.])\1{3,}", r"\1\1\1", asil)
+    asil = asil.strip()
+    return asil or metin
