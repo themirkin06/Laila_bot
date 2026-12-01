@@ -1254,8 +1254,31 @@ def dogallastir(cevap: str, hafiza: list = None, stil: str = "mesaj") -> str:
             cumleler.pop()
         asil = " ".join(cumleler)
 
+    asil = yarim_kalani_kirp(asil)
     asil = re.sub(r"[ \t]{2,}", " ", asil)
     asil = re.sub(r"\s*\n\s*\n\s*\n+", "\n\n", asil)
     asil = re.sub(r"([!?.])\1{3,}", r"\1\1\1", asil)
     asil = asil.strip()
     return asil or metin
+
+
+def yarim_kalani_kirp(metin: str) -> str:
+    """Token sınırında kesilmiş cevabın yarım kalan ucunu atar.
+
+    - kapanmamış *hareket satırını (ör. '*Hafifçe göz') siler
+    - cümle ortasında bitiyorsa son tam cümleye kadar keser (geriye en az 15 karakter kalıyorsa)
+    """
+    metin = str(metin or "").rstrip()
+    if not metin:
+        return metin
+    parcalar = metin.split("|||")
+    son = parcalar[-1]
+    if son.count("*") % 2 == 1:  # kapanmamış yıldız: açılıştan sonrasını at
+        son = son[:son.rfind("*")].rstrip()
+    if son and not re.search(r"[.!?…\"')\]*]\s*(?:[^\w\s]\s*)?$", son):
+        sinir = max(son.rfind(c) for c in ".!?…")
+        if sinir >= 14:
+            son = son[:sinir + 1]
+    parcalar[-1] = son
+    sonuc = "|||".join(p for p in parcalar if p.strip()).strip()
+    return sonuc if len(sonuc) >= 3 else metin
