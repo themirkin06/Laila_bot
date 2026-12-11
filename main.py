@@ -261,11 +261,14 @@ async def mesajlari_gonder(bot, chat_id: int, dusunce: str, cevap: str, karakter
     """Karakterin cevabını gönderir; {Ad} etiketli yan karakter sözlerini ayrı mesaj olarak yollar."""
     # dusunce parametresi eski çağrılarla uyumluluk için tutulur, hiçbir yerde yayımlanmaz.
     parcalar = []  # (yan_karakter_adi | None, metin)
+    if karakter_key:
+        cevap = konusma_satirlarini_etikete_cevir(cevap, karakter_key)  # "Pelin: ..." -> {Pelin} ...
     for ad, metin in yan_konusmalari_ayir(cevap):
         if ad and not (karakter_key and yan_karakter_bul(karakter_key, ad)):
             ad = None  # bilinmeyen {etiket}: yan karakter sayma, ana karakter metni olarak bırak
         for p in metin.split("|||"):
-            if p.strip():
+            # Yalnızca ayırıcı/tek harf artığı olan parçalar ('|', 'l', 'ı') mesaj olarak gönderilmez.
+            if p.strip() and not re.fullmatch(r"[\s|/\\\-_lLıIİ1]{1,3}", p.strip()):
                 parcalar.append((ad, p.strip()))
     parcalar = parcalar[:4] or [(None, cevap)]
 

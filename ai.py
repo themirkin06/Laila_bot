@@ -1221,7 +1221,7 @@ def dogallastir(cevap: str, hafiza: list = None, stil: str = "mesaj") -> str:
     metin = str(cevap or "").strip()
     if not metin:
         return metin
-    asil = metin
+    asil = prompt_sizintisini_temizle(metin)
 
     parcalar = asil.split("|||")
     temiz = []
@@ -1263,22 +1263,46 @@ def dogallastir(cevap: str, hafiza: list = None, stil: str = "mesaj") -> str:
 
 
 def yarim_kalani_kirp(metin: str) -> str:
-    """Token sınırında kesilmiş cevabın yarım kalan ucunu atar.
+    """Token sınırında kesilmiş cevabın yarım kalan ucunu atar (doğal kısa mesajlara dokunmaz).
 
-    - kapanmamış *hareket satırını (ör. '*Hafifçe göz') siler
-    - cümle ortasında bitiyorsa son tam cümleye kadar keser (geriye en az 15 karakter kalıyorsa)
+    - kapanmamış *hareket satırını (ör. '*Hafifçe göz') her zaman siler
+    - cümle sonuna kadar kesme YALNIZCA cevap uzunsa (>=350 karakter: sınıra dayanmış demektir) ve noktasız bitiyorsa yapılır.
+      Noktalamasız kısa sohbet mesajları ("valla ne olsun mahallede laf dönüyor") olduğu gibi kalır.
     """
     metin = str(metin or "").rstrip()
     if not metin:
         return metin
     parcalar = metin.split("|||")
     son = parcalar[-1]
-    if son.count("*") % 2 == 1:  # kapanmamış yıldız: açılıştan sonrasını at
+    if son.count("*") % 2 == 1:
         son = son[:son.rfind("*")].rstrip()
-    if son and not re.search(r"[.!?…\"')\]*]\s*(?:[^\w\s]\s*)?$", son):
+    if len(son) >= 350 and not re.search(r"[.!?…\"')\]*]\s*(?:[^\w\s]\s*)?$", son):
         sinir = max(son.rfind(c) for c in ".!?…")
         if sinir >= 14:
             son = son[:sinir + 1]
     parcalar[-1] = son
     sonuc = "|||".join(p for p in parcalar if p.strip()).strip()
     return sonuc if len(sonuc) >= 3 else metin
+
+
+# Prompt'umuzdaki başlık/etiket satırları: model bunları cevaba kopyalarsa silinir (sızıntı koruması).
+_PROMPT_SIZINTI_SATIRI = re.compile(
+    r"(?im)^[ \t]*(?:\[?\s*(?:SESİN|HAFIZA|KONUKLAR YANINIZDA|DOĞAL MESAJLAŞMA|YETİŞKİN[^\]\n]*|KARAKTERİNİN YETİŞKİN YÖNÜ|"
+    r"YAKINLIK SEVİYESİ[^\]\n]*|KULLANICI PROFİLİ[^\]\n]*|HİKÂYE MODU|ROLEPLAY MODU|MEVCUT KONUM[^\]\n]*|SON KAYDEDİLEN SAHNE)\s*\]?"
+    r"|(?:Örnek tonlar|Eski sohbetin özeti|Kalıcı anılar|Son günlük notu|KİMLİK|DOĞAL KONUŞMA|KAÇIN|TUTARLILIK|AKSİYON|ETKİLEŞİM|"
+    r"Yetişkin yönün|FOTOĞRAF TALEPLERİ))\b[^\n]*(?:\n|$)"
+)
+_TEK_HARF_SONU = re.compile(r"(?<=\S)[ \t]+[b-np-zçğıöşü]\s*$", re.I)
+
+
+def prompt_sizintisini_temizle(metin: str) -> str:
+    """Modelin sistem prompt'undan kopyaladığı başlık satırlarını ve sona yapışmış tek harf artıklarını siler."""
+    temiz = _PROMPT_SIZINTI_SATIRI.sub("", str(metin or "")).strip()
+    # Ayırıcı artıkları: "||" / "||||" -> "|||"; tek başına kalmış "|" silinir (ekranda 'ı' ya da 'l' gibi görünüyordu).
+    temiz = re.sub(r"\s*\|{2,}\s*", " ||| ", temiz)
+    temiz = re.sub(r"(?<!\|)\|(?!\|)", "", temiz)
+    temiz = re.sub(r"(?:\s*\|\|\|\s*)+$", "", temiz)   # sonda boş parça bırakma
+    temiz = re.sub(r"^(?:\s*\|\|\|\s*)+", "", temiz)
+    temiz = temiz.strip()
+    temiz = _TEK_HARF_SONU.sub("", temiz).rstrip()  # "…ama işte l" -> "…ama işte"
+    return temiz or str(metin or "").strip()

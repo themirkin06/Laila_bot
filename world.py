@@ -599,9 +599,30 @@ def konuk_notu(durum: dict, karakter_key: str) -> str:
     satirlar = []
     for ad, rol in konuklar[:2]:
         satirlar.append(
-            f"{ad} ({rol}) şu an kullanıcıyla BİRLİKTE, sizin yanınızda. {ad} de sohbete aktif katılır: "
-            f"ana mesajını yaz, sonra yeni satıra {{{ad}}} yazıp {ad}'in 1-2 kısa cümlesini ekle (çoğu turda konuşsun). "
+            f"{ad} ({rol}) şu an kullanıcıyla BİRLİKTE, sizin yanınızda; araya içeriden/yan taraftan girip konuşur gibi katılır. "
+            f"Önce kendi mesajını yaz, sonra yeni bir satıra '{ad}: ...' biçiminde {ad}'in 1-2 kısa cümlesini ekle "
+            f"(örnek: '{ad}: ben de gelmek istiyorum ya'). Çoğu turda {ad} de konuşsun. "
             f"{ad}'in kişiliğini kullanıcının onun hakkında söylediklerinden çıkar; bilmediğin ayrıntıyı uydurma, "
-            f"{ad} da senin gibi doğal ve kısa konuşsun. Kullanıcı adına konuşma."
+            f"{ad} da doğal ve kısa konuşsun. Kullanıcı adına konuşma. {ad}'in satırı hariç hiçbir satırı isimle başlatma."
         )
     return "[KONUKLAR YANINIZDA] " + " ".join(satirlar) + " Konuk ayrılınca ya da konu bitince sadece sen konuş."
+
+
+_AD_SATIRI = re.compile(
+    r"^[ \t]*\**(?P<ad>[A-ZÇĞİÖŞÜ][\wçğıöşü]{1,14}(?:\s(?:Abi|Abla|Hanım|Bey|Teyze|Amca))?)\**[ \t]*:[ \t]*(?P<metin>\S.*)$",
+    re.M,
+)
+
+
+def konusma_satirlarini_etikete_cevir(cevap: str, karakter_key: str) -> str:
+    """'Pelin: bende de ...' satırlarını, Pelin bilinen bir yan karakter/konuksa {Pelin} etiketine çevirir.
+
+    Model konuğu hangi biçimde yazarsa yazsın (Ad: metin ya da {Ad} metin) ayrı mesaj olarak gider.
+    Bilinmeyen adlar ('Not:', 'Sonuç:' gibi) olduğu gibi kalır.
+    """
+    def _cevir(m):
+        ad = m.group("ad")
+        if yan_karakter_bul(karakter_key, ad):
+            return "{" + ad + "} " + m.group("metin")
+        return m.group(0)
+    return _AD_SATIRI.sub(_cevir, str(cevap or ""))
